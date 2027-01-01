@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "term": "架空観測室",
+      "reading": "かくうかんそくしつ",
+      "misrecognitions": ["架空感測室"],
+      "category": "organization"
+    }
+  ]
+}
