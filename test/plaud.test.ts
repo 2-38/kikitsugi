@@ -17,7 +17,8 @@ import {
 } from '../src/pipeline/plaud.ts';
 import { KikitsugiWorker } from '../src/pipeline/worker.ts';
 import { createApp } from '../src/server/app.ts';
-import type { GeminiSegmentOutput } from '../src/types.ts';
+import type { GeminiSegmentOutput, PlaudImportItem } from '../src/types.ts';
+import { review, scan } from '../examples/follow-up.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -428,4 +429,74 @@ describe('Plaud migration importer', () => {
       await fs.promises.rm(tmpDir, { recursive: true, force: true });
     }
   });
+});
+
+it('preserves search vectors and reviewed follow-ups on unchanged transcript imports', async () => {
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'kikitsugi-reimport-'));
+  const config = loadConfig({
+    dataDir: path.join(dir, 'data'),
+    configPath: path.join(dir, 'config.json'),
+    geminiApiKey: null,
+    readEnvironment: false,
+  });
+  const db = new KikitsugiDb(config.dbPath);
+  try {
+    const audioPath = path.join(dir, 'synthetic.wav');
+    await execFileAsync('ffmpeg', [
+      '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2', audioPath,
+    ]);
+    const base = { external_id: 'synthetic-reimport', title: '合成録音' };
+    const reimport = (transcript: PlaudImportItem['existing_transcript']) =>
+      importPlaudItems({ config, db }, [{ ...base, existing_transcript: transcript }], {
+        mode: 'index_existing',
+      });
+    const initial = await importPlaudItems({ config, db }, [{
+      ...base, audio_path: audioPath, existing_transcript: [],
+    }], { mode: 'index_existing' });
+    assert.equal(initial.created, 1);
+    const id = initial.results[0].recordingId;
+    assert.ok(id);
+    const state = path.join(dir, 'follow-up.sqlite');
+
+    const embed = () => {
+      const chunks = db.getTextSearchChunks(id);
+      assert.ok(chunks.length);
+      db.upsertEmbeddings(chunks.map((chunk) => ({
+        chunkId: chunk.id, recordingId: id, modality: 'text', model: 'synthetic', vector: [1, 0],
+      })));
+      return chunks;
+    };
+    const vectorHits = () => db.search({
+      query: '', queryVector: [1, 0], recordingId: id, mode: 'vector',
+    });
+    const firstChunks = embed();
+    assert.deepEqual(scan(config.dbPath, state), []);
+    for (const empty of [[], ' \t\n ', [{ text: '  ' }]]) {
+      assert.equal((await reimport(empty)).skipped, 1);
+      assert.deepEqual(db.getTextSearchChunks(id), firstChunks);
+      assert.equal(vectorHits().length, firstChunks.length);
+      assert.deepEqual(scan(config.dbPath, state), []);
+    }
+
+    const transcript = [{ start_ms: 400, end_ms: 1100, speaker: 'A', text: '私が棚の寸法を確認します。' }];
+    assert.equal((await reimport(transcript)).updated, 1);
+    assert.equal(db.getTranscript(id)[0].text, transcript[0].text);
+    assert.equal(vectorHits().length, 0);
+    const [candidate] = scan(config.dbPath, state);
+    assert.equal(candidate.evidence.start_ms, 400);
+    review(state, candidate.id, 'edit', '棚の内寸を確認する');
+    const reviewed = review(state, candidate.id, 'done');
+    const updatedChunks = embed();
+
+    for (const unchanged of [[], ' \n ', transcript]) {
+      assert.equal((await reimport(unchanged)).skipped, 1);
+      assert.equal(db.getTranscript(id)[0].text, transcript[0].text);
+      assert.deepEqual(db.getTextSearchChunks(id), updatedChunks);
+      assert.equal(vectorHits().length, updatedChunks.length);
+      assert.deepEqual(scan(config.dbPath, state), reviewed);
+    }
+  } finally {
+    db.close();
+    await fs.promises.rm(dir, { recursive: true, force: true });
+  }
 });

@@ -372,38 +372,40 @@ export async function importPlaudItems(
               item.existing_transcript,
               refreshed.durationMs || item.duration_ms || 0,
             );
-            const insights =
-              refreshed.insights ?? buildInsightsFromExistingNote(item.existing_note, item.tags);
-            db.replaceTranscript(existing.id, utterances);
-            db.updateRecording(existing.id, {
-              summary: insights?.summary || refreshed.summary,
-              insights,
-              status: 'completed',
-              metadata: {
-                ...refreshed.metadata,
-                plaudStage: 'indexed_existing',
-                upgradeable: attachedAudio,
-              },
-            });
-            const chunks = buildSearchChunksForRecording(
-              existing.id,
-              refreshed.title,
-              utterances,
-              insights,
-              db.getSpeakers(existing.id),
-            );
-            db.replaceTextSearchChunks(existing.id, chunks);
-            db.upsertRecordingBackup({
-              recordingId: existing.id,
-              backupKind: 'plaud_original',
-              title: refreshed.title,
-              summary: insights?.summary || refreshed.summary,
-              existingNote: insights?.existingNote ?? item.existing_note ?? null,
-              transcript: utterances,
-              insights,
-              metadata: { plaudImportMode: 'index_existing' },
-            });
-            didUpdate = true;
+            if (utterances.length > 0) {
+              const insights =
+                refreshed.insights ?? buildInsightsFromExistingNote(item.existing_note, item.tags);
+              db.replaceTranscript(existing.id, utterances);
+              db.updateRecording(existing.id, {
+                summary: insights?.summary || refreshed.summary,
+                insights,
+                status: 'completed',
+                metadata: {
+                  ...refreshed.metadata,
+                  plaudStage: 'indexed_existing',
+                  upgradeable: attachedAudio,
+                },
+              });
+              const chunks = buildSearchChunksForRecording(
+                existing.id,
+                refreshed.title,
+                utterances,
+                insights,
+                db.getSpeakers(existing.id),
+              );
+              db.replaceTextSearchChunks(existing.id, chunks);
+              db.upsertRecordingBackup({
+                recordingId: existing.id,
+                backupKind: 'plaud_original',
+                title: refreshed.title,
+                summary: insights?.summary || refreshed.summary,
+                existingNote: insights?.existingNote ?? item.existing_note ?? null,
+                transcript: utterances,
+                insights,
+                metadata: { plaudImportMode: 'index_existing' },
+              });
+              didUpdate = true;
+            }
           }
 
           if (!didUpdate) {
